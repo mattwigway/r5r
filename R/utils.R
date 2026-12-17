@@ -10,10 +10,13 @@
 #' @family support functions
 #'
 #' @keywords internal
-fileurl_from_metadata <- function(version = NULL) { # nocov start
+fileurl_from_metadata <- function(version = NULL) {
+  # nocov start
 
   # R5 version
-  if(is.null(version)) {version = r5r_env$r5_jar_version}
+  if (is.null(version)) {
+    version <- r5r_env$r5_jar_version
+  }
 
   checkmate::assert_string(version)
 
@@ -37,29 +40,30 @@ fileurl_from_metadata <- function(version = NULL) { # nocov start
   metadata <- metadata[release_date == max(release_date)]
   url <- metadata$download_path
   return(url)
-
 } # nocov end
 
 
-check_transit_availability_on_date <- function(r5r_network,
-                                               departure_date){ # nocov start
+check_transit_availability_on_date <- function(r5r_network, departure_date) {
+  # nocov start
 
   # check services Available on the departure date
   services <- check_transit_availability(r5r_network, dates = departure_date)
   services_available <- services$pct_active
 
   if (services_available == 0 | is.na(services_available)) {
-    cli::cli_abort("There are no transit services available on the selected
+    cli::cli_abort(
+      "There are no transit services available on the selected
                    departure date: {.val {departure_date}}. Please ensure there
                    is a GTFS in your data path & that the departure date falls
                    within the GTFS calendar."
-                   )
-    }
-
+    )
+  }
 
   if (services_available < 0.2) {
-    cli::cli_alert_warning("Less than 20% of the transit services in the GTFS are running
-                   on the selected departure date.")
+    cli::cli_alert_warning(
+      "Less than 20% of the transit services in the GTFS are running
+                   on the selected departure date."
+    )
   }
 } # nocov end
 
@@ -82,9 +86,8 @@ check_transit_availability_on_date <- function(r5r_network,
 #' @family support functions
 #'
 #' @keywords internal
-start_r5r_java <- function(data_path,
-                           temp_dir = FALSE,
-                           verbose = FALSE) { # nocov start
+start_r5r_java <- function(data_path, temp_dir = FALSE, verbose = FALSE) {
+  # nocov start
 
   log_filename <- "r5r-log.log"
   log_path <- paste0("-DLOG_PATH=", file.path(data_path, log_filename))
@@ -93,23 +96,33 @@ start_r5r_java <- function(data_path,
   r5r_version <- paste0("-DR5R_VER=", utils::packageVersion("r5r"))
 
   # passing `parameters` replaces .jinit()'s default, so keep the user's options(java.parameters)
-  rJava::.jinit(parameters = c(getOption("java.parameters"), log_path, r5_version, r5r_version))
+  rJava::.jinit(
+    parameters = c(
+      getOption("java.parameters"),
+      log_path,
+      r5_version,
+      r5r_version
+    )
+  )
 
   ver <- get_java_version()
 
-  if (ver != 21) {
+  if (ver != 25) {
     # Helper that turns plain text into a clickable hyperlink (works in
     # RStudio ≥ 2023.12 and other terminals that support OSC-8 links)
     link <- cli::style_hyperlink
 
     cli::cli_abort(c(
-      "This package requires {.val Java-SE Development Kit 21}.",
+      "This package requires {.val Java-SE Development Kit 25}.",
       "i" = "Please install JDK 21 from one of the sources below:",
-      "*" = link("rJavaEnv",       "https://www.ekotov.pro/rJavaEnv"),
-      "*" = link("Eclipse Temurin","https://adoptium.net/temurin"),
-      "*" = link("Amazon Corretto","https://aws.amazon.com/corretto"),
-      "*" = link("OpenJDK",        "https://jdk.java.net/java-se-ri/21"),
-      "*" = link("Oracle",         "https://docs.oracle.com/en/java/javase/21/install/index.html")
+      "*" = link("rJavaEnv", "https://www.ekotov.pro/rJavaEnv"),
+      "*" = link("Eclipse Temurin", "https://adoptium.net/temurin"),
+      "*" = link("Amazon Corretto", "https://aws.amazon.com/corretto"),
+      "*" = link("OpenJDK", "https://jdk.java.net/java-se-ri/25"),
+      "*" = link(
+        "Oracle",
+        "https://docs.oracle.com/en/java/javase/25/install/index.html"
+      )
     ))
   }
 
@@ -131,17 +144,21 @@ start_r5r_java <- function(data_path,
 
   # r5r jar
   # check if the most recent JAR release is stored already.
-  fileurl <- fileurl_from_metadata( r5r_env$r5_jar_version )
+  fileurl <- fileurl_from_metadata(r5r_env$r5_jar_version)
   filename <- basename(fileurl)
 
   if (is.null(getOption("r5r.r5jar"))) {
-    jar_file <- system.file("r5r.jar", package="r5r")
+    jar_file <- system.file("r5r.jar", package = "r5r")
   } else {
     jar_file <- getOption("r5r.r5jar")
     if (checkmate::test_file_exists(jar_file)) {
       message("Overriding default R5 with option r5r.r5jar, using ", jar_file)
     } else {
-      stop(paste0("Cannot find r5 jar \"", jar_file, "\", specified in options(r5r.r5jar)"))
+      stop(paste0(
+        "Cannot find r5 jar \"",
+        jar_file,
+        "\", specified in options(r5r.r5jar)"
+      ))
     }
   }
 
@@ -159,7 +176,8 @@ start_r5r_java <- function(data_path,
 #' @family support functions
 #'
 #' @keywords internal
-tempdir_unique <- function(){ # nocov start
+tempdir_unique <- function() {
+  # nocov start
   output_dir <- tempfile("r5rtemp_")
   if (!dir.create(output_dir)) {
     stop("Failed to create temporary directory.")
@@ -176,7 +194,8 @@ tempdir_unique <- function(){ # nocov start
 #' @family support functions
 #'
 #' @keywords internal
-exists_tiff <- function(data_path){ # nocov start
+exists_tiff <- function(data_path) {
+  # nocov start
 
   all_files <- list.files(data_path)
   check <- ifelse(any(data.table::like(all_files, '.tif')), TRUE, FALSE)
@@ -207,7 +226,9 @@ validate_bad_osm_ids <- function(bad_ids_string) {
   if (nchar(ids) > 0) {
     # Optionally, split into vector for pretty printing
     ids_vec <- unlist(strsplit(ids, ",\\s*"))
-    cli::cli_alert_warning("Found invalid osm IDs in congestion data: {paste(ids_vec, collapse = ', ')}")
+    cli::cli_alert_warning(
+      "Found invalid osm IDs in congestion data: {paste(ids_vec, collapse = ', ')}"
+    )
   }
 }
 
@@ -235,8 +256,7 @@ validate_bad_osm_ids <- function(bad_ids_string) {
 #'   )
 #'
 #' @keywords internal
-congestion_poly2geojson <- function(new_speeds_poly){
-
+congestion_poly2geojson <- function(new_speeds_poly) {
   # check input class
   checkmate::assert_class(new_speeds_poly, "sf")
 
@@ -273,7 +293,9 @@ congestion_poly2geojson <- function(new_speeds_poly){
 
   sf::st_write(new_speeds_poly, file_path, quiet = TRUE)
 
-  if (file.exists(file_path)) { return(file_path)}
+  if (file.exists(file_path)) {
+    return(file_path)
+  }
 }
 
 
@@ -300,8 +322,7 @@ congestion_poly2geojson <- function(new_speeds_poly){
 #'   )
 #'
 #' @keywords internal
-lts_lines2shp <- function(new_lts_lines){
-
+lts_lines2shp <- function(new_lts_lines) {
   # check input class
   checkmate::assert_class(new_lts_lines, "sf")
 
@@ -313,7 +334,12 @@ lts_lines2shp <- function(new_lts_lines){
 
   # Check column types and check input geometry
   checkmate::assert_character(new_lts_lines$line_id, any.missing = FALSE)
-  checkmate::assert_integer(new_lts_lines$lts, any.missing = FALSE, lower = 1, upper = 4)
+  checkmate::assert_integer(
+    new_lts_lines$lts,
+    any.missing = FALSE,
+    lower = 1,
+    upper = 4
+  )
   checkmate::assert_integer(new_lts_lines$priority, any.missing = FALSE)
   checkmate::assert_subset(
     x = unique(as.character(sf::st_geometry_type(new_lts_lines))),
@@ -338,5 +364,7 @@ lts_lines2shp <- function(new_lts_lines){
 
   sf::st_write(new_lts_lines, file_path, quiet = TRUE)
 
-  if (file.exists(file_path)) { return(file_path)}
+  if (file.exists(file_path)) {
+    return(file_path)
+  }
 }
