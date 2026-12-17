@@ -1,7 +1,19 @@
-package com.conveyal.r5.analyst;
+// This is largely copied from TravelTimeComputer in R5, with a few key changes
+// 1) seedOffsets is created and called to allow setting deterministic seeds
+// 2) accessTimes is passed into McRaptorWorker
+// 3) updateStreetTimesAndModes is re-implemented here to bypass package-privacy in R5.
+package org.ipea.r5r.R5;
 
 import com.conveyal.gtfs.flex.OnDemand;
 import com.conveyal.r5.OneOriginResult;
+import com.conveyal.r5.analyst.TravelTimeComputer;
+import com.conveyal.r5.analyst.StreetTimesAndModes;
+import com.conveyal.r5.analyst.OnDemandEgress;
+import com.conveyal.r5.analyst.OnDemandAccess;
+import com.conveyal.r5.analyst.PointSet;
+import com.conveyal.r5.analyst.FreeFormPointSet;
+import com.conveyal.r5.analyst.TravelTimeReducer;
+import com.conveyal.r5.analyst.WebMercatorExtents;
 import com.conveyal.r5.analyst.cluster.AnalysisWorkerTask;
 import com.conveyal.r5.analyst.cluster.PathWriter;
 import com.conveyal.r5.analyst.cluster.RegionalTask;
@@ -12,6 +24,7 @@ import com.conveyal.r5.point_to_point.builder.PointToPointQuery;
 import com.conveyal.r5.profile.DominatingList;
 import com.conveyal.r5.profile.FareDominatingList;
 import com.conveyal.r5.profile.FastRaptorWorker;
+import com.conveyal.r5.profile.FrequencyRandomOffsets;
 import com.conveyal.r5.profile.McRaptorSuboptimalPathProfileRouter;
 import com.conveyal.r5.profile.PerTargetPropagater;
 import com.conveyal.r5.profile.StreetMode;
@@ -27,12 +40,17 @@ import gnu.trove.map.TIntIntMap;
 import org.locationtech.jts.geom.Envelope;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.apache.commons.math3.random.MersenneTwister;
 
 import java.util.BitSet;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Objects;
+import java.lang.reflect.Field;
 
 import static com.conveyal.r5.common.Util.isNullOrEmpty;
 import static com.conveyal.r5.profile.PerTargetPropagater.MM_PER_METER;
@@ -47,26 +65,21 @@ import static com.conveyal.r5.profile.PerTargetPropagater.MM_PER_METER;
  * TODO: we should merge these grid formats and update the spec to allow JSON errors at the end.
  * TODO: try to decouple the internal representation of the results from how they're serialized to the API.
  */
-public class R5TravelTimeComputer {
+public class R5TravelTimeComputer extends TravelTimeComputer {
 
     private static final Logger LOG = LoggerFactory.getLogger(R5TravelTimeComputer.class);
     private final AnalysisWorkerTask request;
     private final TransportNetwork network;
     private final Integer seed;
 
-    /**
-     * Constructor.
-     *
-     * @param request
-     * @param network
-     * @param seed seed for the Monte Carlo frequency offsets, or null for R5's unseeded draws
-     */
+    /** Constructor. */
     public R5TravelTimeComputer(AnalysisWorkerTask request, TransportNetwork network, Integer seed) {
         super(request, network);
         this.request = request;
         this.network = network;
         this.seed = seed;
     }
+
 
     /**
      * Seeds the random frequency offsets of a router, so that results with frequency-based GTFS are reproducible.
@@ -110,6 +123,7 @@ public class R5TravelTimeComputer {
         }
     }
 
+
     /**
      * The TravelTimeComputer can make travel time grids, accessibility indicators, or (eventually) both depending
      * on what's in the task it's given. TODO factor out each major step of this process into private methods.
@@ -149,8 +163,8 @@ public class R5TravelTimeComputer {
         // We could change the preloader to retain these values in a compound return type, to avoid repetition here.
         PointSet destinations;
         if (request instanceof  RegionalTask
-                && !request.makeTauiSite
-                && request.destinationPointSets[0] instanceof FreeFormPointSet
+            && !request.makeTauiSite
+            && request.destinationPointSets[0] instanceof FreeFormPointSet
         ) {
             // Freeform destinations. Destination PointSet was set by handleOneRequest in the main AnalystWorker.
             destinations = request.destinationPointSets[0];
@@ -214,11 +228,11 @@ public class R5TravelTimeComputer {
             // Preserve past behavior: only apply bike or walk time limits when those modes are used to access transit.
             // The overall time limit specified in the request may further decrease that mode-specific limit.
             // The same limit is applied again below when finding direct travel time to the linked destinations.
-                int limitSeconds = request.maxTripDurationMinutes * FastRaptorWorker.SECONDS_PER_MINUTE;
+            int limitSeconds = request.maxTripDurationMinutes * FastRaptorWorker.SECONDS_PER_MINUTE;
             if (request.hasTransit() || enableOnDemand) {
-                    limitSeconds = Math.min(limitSeconds, request.getMaxTimeSeconds(accessMode));
-                }
-                sr.timeLimitSeconds = limitSeconds;
+                limitSeconds = Math.min(limitSeconds, request.getMaxTimeSeconds(accessMode));
+            }
+            sr.timeLimitSeconds = limitSeconds;
 
             // Even if generalized cost tags were present on the input data, we always minimize travel time.
             // The generalized cost calculations currently increment time and weight by the same amount.
@@ -254,10 +268,10 @@ public class R5TravelTimeComputer {
                 }
                 // Find access times to transit stops, keeping the minimum across all access street modes.
                 // Note that getReachedStops() returns the routing variable units, not necessarily seconds.
-                bestAccessOptions.update(sr.getReachedStops(), accessMode, false);
+                updateStreetTimesAndModes(bestAccessOptions, sr.getReachedStops(), accessMode, false);
                 if (onDemandAccess != null) {
                     // Merge times from walking after on-demand service into times from the initial access mode.
-                    bestAccessOptions.update(onDemandAccess.onwardWalkRouter.getReachedStops(), accessMode, true);
+                    updateStreetTimesAndModes(bestAccessOptions, onDemandAccess.onwardWalkRouter.getReachedStops(), accessMode, true);
                 }
             }
 
@@ -300,7 +314,7 @@ public class R5TravelTimeComputer {
                     // Destinations are also reached using on-demand services.
                     // Riders are dropped off directly at a destination or walk onward from any service.
                     pointSetTimes = PointSetTimes.minMerge(pointSetTimes, onDemandAccess.directTimes);
-                    }
+                }
 
                 nonTransitTravelTimesToDestinations = PointSetTimes.minMerge(nonTransitTravelTimesToDestinations, pointSetTimes);
 
@@ -325,7 +339,7 @@ public class R5TravelTimeComputer {
                 // Origin not found. Signal this using the same flag as the other modes do.
                 foundAnyOriginPoint = false;
             } else {
-                bestAccessOptions.update(sr.getReachedStops(), StreetMode.CAR, false);
+                updateStreetTimesAndModes(bestAccessOptions, sr.getReachedStops(), StreetMode.CAR, false);
                 foundAnyOriginPoint = true;
             }
             // Disallow non-transit access.
@@ -382,6 +396,11 @@ public class R5TravelTimeComputer {
             // Additional detailed path information is retained in the FastRaptorWorker after routing.
             transitTravelTimesToStops = worker.route();
         } else {
+            Map<LegMode, TIntIntMap> accessTimes = new HashMap<>();
+            for (LegMode mode : request.accessModes) {
+                accessTimes.put(mode, bestAccessOptions.getTimes());
+            }
+
             // TODO maxClockTime could provide a tighter bound, as it could be based on the actual departure time, not the last possible
             IntFunction<DominatingList> listSupplier =
                     (departureTime) -> new FareDominatingList(
@@ -475,9 +494,9 @@ public class R5TravelTimeComputer {
                 if (costTable != null) {
                     costTable.forEachKey(stop -> {
                         stops.set(stop);
-            return true;
-        });
-    }
+                        return true;
+                    });
+                }
             }
         }
         if (onDemandEgress != null) {
@@ -498,4 +517,18 @@ public class R5TravelTimeComputer {
         return stops;
     }
 
+
+    /**
+     * Merges the supplied values with the ones in this map, keeping the value with the minimum time when keys collide.
+     * @param times map from stop vertex to clock time at which the stop was reached in a street search
+     * @param streetMode used to obtain these times
+     */
+    void updateStreetTimesAndModes(StreetTimesAndModes options, TIntIntMap times, StreetMode streetMode, boolean onDemand) {
+        times.forEachEntry((stop, time) -> {
+            if (!options.streetTimesAndModes.containsKey(stop) || time < options.streetTimesAndModes.get(stop).time) {
+                options.streetTimesAndModes.put(stop, new StreetTimesAndModes.StreetTimeAndMode(time, streetMode, onDemand));
+            }
+            return true;
+        });
+    }
 }
